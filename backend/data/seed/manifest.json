@@ -1,0 +1,22 @@
+{
+  "dataset_version": "northstar-corpus-v1.0",
+  "evaluation_date": "2027-02-01",
+  "provenance": "Original fictional Northstar Systems examples authored for the AccessLens demo; no external company or user documents were used.",
+  "profiles": [
+    {"profile_id": "LENA", "display_name": "Lena Park", "fictional_role": "Sales representative", "summary": "Explores customer commitments and shared travel guidance."},
+    {"profile_id": "THEO", "display_name": "Theo Kim", "fictional_role": "Field deployment lead", "summary": "Explores field deployment guidance and scoped travel exceptions."},
+    {"profile_id": "AMINA", "display_name": "Amina Cole", "fictional_role": "People Operations partner", "summary": "Explores People Operations material and shared company guidance."}
+  ],
+  "groups": [
+    {"group_id": "all-demo", "display_label": "All fictional demo profiles", "members": ["LENA", "THEO", "AMINA"]}
+  ],
+  "versions": [
+    {"fixture_id": "ver-sales-v3-1", "document_id": "DOC-SALES", "document_type": "playbook", "scope_tag": null, "version_label": "v3.1", "title": "Sales Playbook", "effective_start": "2026-01-01", "effective_end": "2026-06-01", "authored_at": "2026-01-01", "file": "sales-v3.1.txt", "sha256": "b7bd147668f5d5f62b2ba1e11b2c76de15acf6c69f18b59181dcd01706147da8", "allowed_profiles": ["LENA"], "provenance_source": "AccessLens fictional fixture; authored for journey J1", "synthetic": true, "maintainer_reviewed": true},
+    {"fixture_id": "ver-sales-v3-2", "document_id": "DOC-SALES", "document_type": "playbook", "scope_tag": null, "version_label": "v3.2", "title": "Sales Playbook", "effective_start": "2026-06-01", "effective_end": null, "authored_at": "2026-06-01", "file": "sales-v3.2.txt", "sha256": "52eaed911bfca4e8ef42f751bdfdffcffb2133ccec55265038cffc61c17bddfa", "allowed_profiles": ["LENA"], "provenance_source": "AccessLens fictional fixture; authored for journey J1", "synthetic": true, "maintainer_reviewed": true},
+    {"fixture_id": "ver-travel-v1-2", "document_id": "DOC-TRAVEL", "document_type": "policy", "scope_tag": null, "version_label": "v1.2", "title": "General Travel Policy", "effective_start": "2026-01-01", "effective_end": "2027-01-01", "authored_at": "2026-01-01", "file": "travel-v1.2.txt", "sha256": "7a912aa30c82f10914f7719e34f1f03eeaa6747f2b5ddaca3dff3210956db4cb", "allowed_profiles": ["LENA", "THEO", "AMINA"], "provenance_source": "AccessLens fictional fixture; shared policy for journey J2", "synthetic": true, "maintainer_reviewed": true},
+    {"fixture_id": "ver-travel-v1-3", "document_id": "DOC-TRAVEL", "document_type": "policy", "scope_tag": null, "version_label": "v1.3", "title": "General Travel Policy", "effective_start": "2027-01-01", "effective_end": null, "authored_at": "2027-01-01", "file": "travel-v1.3.txt", "sha256": "41a6346872729b14cffc3cc1461679403cb483ff4a13aaff05b86744d918af00", "allowed_profiles": ["LENA", "THEO", "AMINA"], "provenance_source": "AccessLens fictional fixture; shared policy for journey J2", "synthetic": true, "maintainer_reviewed": true},
+    {"fixture_id": "ver-field-v2-1", "document_id": "DOC-FIELD", "document_type": "supplement", "scope_tag": "field-beta-rollout", "version_label": "v2.1", "title": "Field Deployment Supplement", "effective_start": "2027-01-01", "effective_end": null, "authored_at": "2027-01-01", "file": "field-v2.1.txt", "sha256": "938e6ea7e5f196a81ec6064f04222f1a92835ef5c02e32af4f327202af7115c2", "allowed_profiles": ["THEO"], "provenance_source": "AccessLens fictional fixture; scoped exception for journey J2", "synthetic": true, "maintainer_reviewed": true},
+    {"fixture_id": "ver-bonus-v1-0", "document_id": "DOC-BONUS", "document_type": "schedule", "scope_tag": null, "version_label": "v1.0", "title": "Bonus Schedule", "effective_start": "2027-01-01", "effective_end": null, "authored_at": "2027-01-01", "file": "bonus-v1.0.txt", "sha256": "b9c6396c09415fdf2bfa5ab64b7e2e42a4d273b7f659676c104cf13eee6700c4", "allowed_profiles": ["AMINA"], "provenance_source": "AccessLens fictional fixture; authored for journey J3", "synthetic": true, "maintainer_reviewed": true}
+  ],
+  "prepared_sample_suite": "J1-J3 from accesslens.fixtures, reviewed against the matching version and grant IDs"
+}

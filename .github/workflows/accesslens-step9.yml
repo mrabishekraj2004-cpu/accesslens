@@ -1,0 +1,253 @@
+name: AccessLens Step 9 database and browser checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_live_evaluation:
+        description: "Call the configured model for the synthetic evaluation cases"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg15
+        env:
+          POSTGRES_DB: accesslens
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d accesslens"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ACCESSLENS_BACKEND_MODE: postgres
+      ACCESSLENS_DATABASE_URL: postgresql://accesslens_runtime:runtime_test@127.0.0.1:5432/accesslens
+      ACCESSLENS_MIGRATION_DSN: postgresql://accesslens_migrator:migrator_test@127.0.0.1:5432/accesslens
+      ACCESSLENS_TEST_RUNTIME_DSN: postgresql://accesslens_runtime:runtime_test@127.0.0.1:5432/accesslens
+      ACCESSLENS_TEST_MIGRATION_DSN: postgresql://accesslens_migrator:migrator_test@127.0.0.1:5432/accesslens
+      ACCESSLENS_TEST_DATABASE_IS_DISPOSABLE: "1"
+      ACCESSLENS_RATE_LIMIT_SECRET: accesslens-ci-only-shared-rate-limit-secret-over-32-bytes
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      - name: Install project dependencies
+        run: |
+          uv sync --project backend --locked --extra dev
+          npm ci
+          uv pip install --python backend/.venv/bin/python -r ci/browser-requirements.txt
+
+      - name: Bootstrap PostgreSQL roles and extension
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d accesslens -v ON_ERROR_STOP=1 -f backend/sql/bootstrap_database.sql
+          psql -h 127.0.0.1 -U postgres -d accesslens -v ON_ERROR_STOP=1 -c "ALTER ROLE accesslens_runtime PASSWORD 'runtime_test'"
+          psql -h 127.0.0.1 -U postgres -d accesslens -v ON_ERROR_STOP=1 -c "ALTER ROLE accesslens_migrator PASSWORD 'migrator_test'"
+
+      - name: Apply migrations and seed twice
+        run: |
+          uv run --project backend python -m accesslens.migrate
+          uv run --project backend python -m accesslens.seed
+          uv run --project backend python -m accesslens.seed
+
+      - name: Measure authorized retrieval on labeled B0 cases
+        run: |
+          mkdir -p artifacts
+          uv run --project backend python -m accesslens.evaluate_retrieval \
+            --commit "$GITHUB_SHA" \
+            --output artifacts/accesslens-retrieval.json
+
+      - name: Measure filtered HNSW recall against exact authorized search
+        run: |
+          mkdir -p artifacts
+          uv run --project backend python -m accesslens.measure_hnsw \
+            --commit "$GITHUB_SHA" \
+            --output artifacts/accesslens-hnsw-recall.json
+
+      - name: Measure larger filtered HNSW workload
+        run: |
+          mkdir -p artifacts
+          uv run --project backend python -m accesslens.measure_hnsw_scale \
+            --commit "$GITHUB_SHA" \
+            --rows 20000 \
+            --queries-per-profile 10 \
+            --selectivity 0.05 \
+            --output artifacts/accesslens-hnsw-scale.json
+
+      - name: Install Chromium
+        run: uv run --project backend --no-sync python -m playwright install --with-deps chromium
+
+      - name: Start API and frontend
+        env:
+          # CI uses database-backed sessions minted by the browser test
+          # harness. This enables the session API only; no external identity
+          # provider or login bypass route is exposed by the application.
+          ACCESSLENS_OIDC_ISSUER: https://identity.accesslens.test
+          ACCESSLENS_OIDC_CLIENT_ID: accesslens-ci-test
+          ACCESSLENS_OIDC_CLIENT_SECRET: ci-only-not-a-real-secret
+          ACCESSLENS_OIDC_REDIRECT_URI: http://127.0.0.1:8000/api/v1/auth/callback
+          ACCESSLENS_OIDC_STATE_SECRET: YWNjZXNzbGVucy1jaS10ZXN0LXN0YXRlLXNlY3JldC0zMi1ieXRlcw==
+          ACCESSLENS_COOKIE_SECURE: "false"
+        run: |
+          nohup uv run --project backend --no-sync uvicorn accesslens.main:app --host 127.0.0.1 --port 8000 >/tmp/accesslens-api.log 2>&1 &
+          nohup npm run dev -- --host 127.0.0.1 --port 5173 >/tmp/accesslens-vite.log 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/healthz >/dev/null && curl -fsS http://127.0.0.1:5173/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/accesslens-api.log
+          cat /tmp/accesslens-vite.log
+          exit 1
+
+      - name: Run PostgreSQL-backed browser journeys
+        run: uv run --project backend --no-sync pytest -q tests/e2e/postgres_browser.py
+
+      - name: Show safe API diagnostics after browser failure
+        if: failure()
+        run: grep -E 'workspace_question_.*failed' /tmp/accesslens-api.log || true
+
+      - name: Run database RLS tests with runtime and migrator roles
+        run: ACCESSLENS_BACKEND_MODE=unavailable uv run --project backend pytest -q
+
+      - name: Display PostgreSQL index recovery measurement
+        run: cat artifacts/accesslens-recovery-drill.json
+
+      - name: Run backend lint and type checks
+        run: |
+          uv run --project backend ruff check backend/accesslens backend/tests
+          uv run --project backend mypy --config-file backend/pyproject.toml backend/accesslens
+
+      - name: Run frontend tests, typecheck, and production build
+        run: |
+          npm test
+          npm run typecheck
+          npm run build
+
+      - name: Audit locked dependencies
+        run: |
+          npm audit --audit-level=moderate
+          uv audit --project backend --locked
+
+      - name: Record commit and dataset manifest without provider calls
+        if: always()
+        run: |
+          uv run --project backend python -m accesslens.evaluate_live \
+            --manifest-only --commit "$GITHUB_SHA" \
+            --output artifacts/accesslens-evaluation.json
+
+      - name: Run opt-in live synthetic evaluation
+        if: github.event_name == 'workflow_dispatch' && inputs.run_live_evaluation == true
+        env:
+          ACCESSLENS_OPENAI_API_KEY: ${{ secrets.ACCESSLENS_OPENAI_API_KEY }}
+          ACCESSLENS_OPENAI_MODEL: ${{ vars.ACCESSLENS_OPENAI_MODEL }}
+          ACCESSLENS_LIVE_MODEL_VERIFIED: "true"
+          ACCESSLENS_EVAL_INPUT_USD_PER_MILLION: ${{ vars.ACCESSLENS_EVAL_INPUT_USD_PER_MILLION }}
+          ACCESSLENS_EVAL_OUTPUT_USD_PER_MILLION: ${{ vars.ACCESSLENS_EVAL_OUTPUT_USD_PER_MILLION }}
+          ACCESSLENS_EVAL_MAX_COST_USD: ${{ vars.ACCESSLENS_EVAL_MAX_COST_USD }}
+        run: |
+          test -n "$ACCESSLENS_OPENAI_API_KEY"
+          test -n "$ACCESSLENS_OPENAI_MODEL"
+          test -n "$ACCESSLENS_EVAL_INPUT_USD_PER_MILLION"
+          test -n "$ACCESSLENS_EVAL_OUTPUT_USD_PER_MILLION"
+          test -n "$ACCESSLENS_EVAL_MAX_COST_USD"
+          uv run --project backend python -m accesslens.evaluate_live \
+            --commit "$GITHUB_SHA" \
+            --output artifacts/accesslens-live-direct-evaluation.json
+          uv run --project backend python -m accesslens.evaluate_retrieval \
+            --commit "$GITHUB_SHA" \
+            --output artifacts/accesslens-postgres-live-evaluation.json \
+            --include-live-model
+
+      - name: Upload commit-scoped evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-evaluation-${{ github.sha }}
+          path: artifacts/accesslens-evaluation.json
+          if-no-files-found: error
+
+      - name: Upload opt-in live evaluation reports
+        if: github.event_name == 'workflow_dispatch' && inputs.run_live_evaluation == true && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-live-evaluation-${{ github.sha }}
+          path: |
+            artifacts/accesslens-live-direct-evaluation.json
+            artifacts/accesslens-postgres-live-evaluation.json
+          if-no-files-found: warn
+
+      - name: Upload desktop and mobile browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-step9-browser-review
+          path: artifacts/accesslens-*.png
+          if-no-files-found: ignore
+
+      - name: Upload recruiter walkthrough recordings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-walkthrough-recordings-${{ github.sha }}
+          path: artifacts/recordings/*.webm
+          if-no-files-found: ignore
+
+      - name: Upload commit-scoped HNSW recall report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-hnsw-recall-${{ github.sha }}
+          path: artifacts/accesslens-hnsw-recall.json
+          if-no-files-found: warn
+
+      - name: Upload larger HNSW workload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-hnsw-scale-${{ github.sha }}
+          path: artifacts/accesslens-hnsw-scale.json
+          if-no-files-found: error
+
+      - name: Upload PostgreSQL retrieval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-postgres-retrieval-${{ github.sha }}
+          path: artifacts/accesslens-retrieval.json
+          if-no-files-found: error
+
+      - name: Upload PostgreSQL index recovery drill report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accesslens-recovery-drill-${{ github.sha }}
+          path: artifacts/accesslens-recovery-drill.json
+          if-no-files-found: warn
